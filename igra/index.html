@@ -204,7 +204,7 @@ a.btn{text-decoration:none;display:inline-block}
         <li><span class="chip" id="k-duck">Свайп вниз</span><span id="t-duck">Пригнуться под гусями и ковром. Или держи кнопку внизу слева</span></li>
         <li><span class="chip" id="k-boost">Страус</span><span id="t-boost">Запрыгни на него — несколько секунд он мчит тебя сам</span></li>
       </ul>
-      <button class="btn btn-main" id="btn-start" type="button">Бежать</button>
+      <div class="row start-row"><button class="btn btn-main" id="btn-start" type="button">Бежать</button><button class="btn btn-ghost" id="btn-start-cp" type="button" hidden>С песни 6</button></div>
       <p class="fine" id="t-vk" hidden><span class="age" id="t-age">18+</span><a href="https://vk.com/jorundo" target="_blank" rel="noopener">Группа Жоруна</a></p>
       </div>
     </div>
@@ -230,6 +230,7 @@ a.btn{text-decoration:none;display:inline-block}
       <ul class="stats" id="res-stats"></ul>
       <p class="best" id="res-best" hidden></p>
       <button class="btn btn-main" id="btn-next" type="button" hidden>Дальше</button>
+      <button class="btn btn-main" id="btn-cp" type="button" hidden>С песни 6</button>
       <div class="row">
         <button class="btn btn-main" id="btn-again" type="button">Ещё раз</button>
         <button class="btn btn-ghost" id="btn-share" type="button" hidden>Поделиться рекордом</button>
@@ -659,8 +660,8 @@ function marClock(dt) {
   else SNG.S += dt;
 }
 function marApplySong() { const s = marSong(); BEAT = s.g; PHASE = s.ph; SONG_DUR = s.dur; }
-function marReset() {
-  for (const k of Object.keys(SNG.bufs)) if (+k > 1) delete SNG.bufs[k];
+function marReset(keep) {
+  for (const k of Object.keys(SNG.bufs)) if (+k > 1 && +k !== keep) delete SNG.bufs[k];
   Object.assign(SNG, { i: 0, S: 0, passed: 0 });
   marApplySong();
   MZ.length = 0; MZ.push({ x: -1e12, z: MARATHON[0].zone });
@@ -687,6 +688,7 @@ function marNextSong() {
   const d = marSong().end + MAR_GAP;
   SNG.passed++; SNG.i++;
   if (SNG.i === MARATHON.length - 1) finPrefetch();
+  cpReach();
   if (SNG.nxt && SNG.nxt.i === SNG.i) SNG.cur = SNG.nxt; else { marStopOne(SNG.cur, 0.3); SNG.cur = null; }
   SNG.nxt = null;
   for (const k of Object.keys(SNG.bufs)) if (+k < SNG.i) delete SNG.bufs[k];      // прошлые песни — из памяти
@@ -738,6 +740,36 @@ function marTypes() {
   else if (s.id === 'nakur') add('chicken', 4);
   else if (s.id === 'mraznya') { add('can', 1.2); add('carpet', 1.2); add('croc', 1); }
   return o;
+}
+// чекпоинты марафона: перед 6-й, 11-й и 16-й песней. Проиграл — можно бежать дальше с последнего:
+// метры, время и сёдла продолжаются с того места. Храним самый дальний — на устройстве и (внутри ВК) в хранилище ВК
+const CP_SONGS = [5, 10, 15], CP_KEY = 'mraznya.cp', CP_VK = 'cp_marathon';
+function cpGet() { const c = store.get(CP_KEY, null); return c && CP_SONGS.includes(c.i) ? c : null; }
+const cpBetter = (a, b) => !!b && CP_SONGS.includes(b.i) && (!a || b.i > a.i || (b.i === a.i && (b.d || 0) > (a.d || 0)));
+function cpSave(c) {
+  store.set(CP_KEY, c);
+  if (VK.on) VK.b.send('VKWebAppStorageSet', { key: CP_VK, value: JSON.stringify(c) }).catch(() => {});
+}
+// дошёл до песни-чекпоинта: запоминаем, если это не ближе уже сохранённого
+function cpReach() {
+  if (G.sim || FIN.test || !CP_SONGS.includes(SNG.i)) return;
+  G.cpHit = SNG.i; SFX.ding();
+  const c = cpGet();
+  if (!c || SNG.i >= c.i) cpSave({ i: SNG.i, d: Math.round(G.dist), t: Math.round(G.time), r: G.rides });
+}
+// старт с чекпоинта: песня, место, небо и всё, что накопилось до него
+function cpApply(c) {
+  const i = c.i;
+  SNG.i = i; SNG.S = 0; SNG.passed = i; marApplySong();
+  MZ.length = 0; MZ.push({ x: -1e12, z: MARATHON[i].zone }); for (const L of LAYERS) L.cache.clear();
+  skyGo(MARATHON[i].sky, true);
+  G.x0 = pl.x - (c.d || 0) * U; G.dist = c.d || 0; G.time = c.t || 0; G.rides = c.r || 0; G.cpFrom = i;
+}
+// кнопки «С песни N»: на заставке (если выбран марафон) и после проигрыша
+function cpUi() {
+  const c = MAR ? cpGet() : null, b = $('btn-start-cp');
+  b.hidden = !c;
+  if (c) { b.textContent = 'С песни ' + (c.i + 1); b.setAttribute('aria-label', 'Марафон с чекпоинта — с песни ' + (c.i + 1) + ' «' + MARATHON[c.i].t + '»'); }
 }
 // рекорд марафона — по метрам; храним и сколько песен прошёл
 function marRecord(win) {
@@ -3020,12 +3052,12 @@ function resetTrain() {
   for (const P of [TRN.car, TRN.trac]) Object.assign(P, { dy: 0, a: 0, vx: 0, vy: 0, st: 'rail' });
   placeTrain();
 }
-function resetRun() {
-  if (MAR) { marReset(); for (const L of LAYERS) L.cache.clear(); }
+function resetRun(keep) {
+  if (MAR) { marReset(keep); for (const L of LAYERS) L.cache.clear(); }
   Object.assign(G, { time: 0, dist: 0, speed: SPEED0 * 0.85, T: 0, obs: [], ostrich: null, nextOstrich: rnd(20, 26),
     nextArr: beatAfter(3.3), blockFrom: -1, blockTo: -1, hits: 0, rides: 0, final: false, seqT: 0, hint: null, lastType: '',
     resultShown: false, startBanner: 1.3, dangerHinted: false, finalHinted: false, won: false, winTime: 0, endRem: 0,
-    lag: 0.82, x0: pl.x, swampX: MAR ? 1e12 : pl.x + RACE * U, fin: null, newBest: false, nextType: '', camY: 0, songCard: MAR ? 3.4 : 0, boostN: 0, mar: null, marBest: MAR ? store.get(BEST_KEY, null) : null });
+    lag: 0.82, x0: pl.x, swampX: MAR ? 1e12 : pl.x + RACE * U, fin: null, newBest: false, nextType: '', camY: 0, songCard: MAR ? 3.4 : 0, boostN: 0, cpFrom: 0, cpHit: -1, mar: null, marBest: MAR ? store.get(BEST_KEY, null) : null });
   Object.assign(pl, { y: 0, vy: 0, onGround: true, stumble: 0, invuln: 0, jumpBuf: 0, slideT: 0, ducking: false, ride: 0, fallT: 0 });
   resetManda(); resetTrain();
   if (TRAIN) for (const L of LAYERS) L.cache.clear();      // участки уровня 2 и обрыв привязаны к началу забега
@@ -3884,12 +3916,14 @@ function drawSongCard() {
   if (a <= 0.01) return;
   ctx.globalAlpha = a;
   const cy = (PORTRAIT ? 150 : 98) + 14;
-  hudText(SNG.i === 0 ? 'ПЕСНЯ 1 ИЗ ' + MARATHON.length + ' · БЕГИ!' : 'ПЕСНЯ ' + (SNG.i + 1) + ' ИЗ ' + MARATHON.length, W / 2, cy - 30, '800 13px ' + F_UI, '#fff3dc', 'center', 4);
+  const top = SNG.i === 0 ? 'ПЕСНЯ 1 ИЗ ' + MARATHON.length + ' · БЕГИ!' : 'ПЕСНЯ ' + (SNG.i + 1) + ' ИЗ ' + MARATHON.length + (SNG.i === G.cpFrom ? ' · С ЧЕКПОИНТА' : '');
+  hudText(top, W / 2, cy - 30, '800 13px ' + F_UI, '#fff3dc', 'center', 4);
   let fz = PORTRAIT ? 36 : 40; const tt = '«' + s.t + '»';
   ctx.font = '400 ' + fz + 'px ' + F_DISP; const tw = ctx.measureText(tt).width;
   if (tw > W - 32) fz = Math.floor(fz * (W - 32) / tw);
   hudText(tt, W / 2, cy + 6, '400 ' + fz + 'px ' + F_DISP, '#ffd86b', 'center', 7);
   hudText(s.bpm + ' ' + plural(s.bpm, ['удар', 'удара', 'ударов']) + ' в минуту' + (SNG.i === MARATHON.length - 1 ? ' · последняя!' : ''), W / 2, cy + 38, '700 12px ' + F_UI, 'rgba(255,243,220,.92)', 'center', 3.5);
+  if (G.cpHit === SNG.i) hudText('✓ ЧЕКПОИНТ · проиграешь — начнёшь отсюда', W / 2, cy + 60, '800 12px ' + F_UI, '#b6f08f', 'center', 3.5);
   ctx.globalAlpha = 1;
 }
 function pill(x, y, w, h, text, font) {
@@ -5075,7 +5109,7 @@ function makeDiploma(tall, cta) {
   g.textAlign = 'center'; g.textBaseline = 'alphabetic';
   const ink = '#3a1418', red = '#9b1730', cx = CW / 2, fr = SP.diploma_frame;
   const name = (DIP.name || '').trim();
-  const lines = ['пробежал 19 песен Жоруна подряд,', 'догнал Мандалупу в болоте,', 'вставил ей золотой зуб', 'и погулял на свадьбе!'];
+  const lines = [G.cpFrom ? 'пробежал все 19 песен Жоруна,' : 'пробежал 19 песен Жоруна подряд,', 'догнал Мандалупу в болоте,', 'вставил ей золотой зуб', 'и погулял на свадьбе!'];
   const stat = fmtInt(R.d) + ' м · ' + fmtTime(G.time) + ' · ' + G.rides + ' ' + plural(G.rides, ['раз', 'раза', 'раз']) + ' в седле';
   const d = new Date(), date = d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear() + ' года · Ялдония';
   let ph, pw, px, py;
@@ -5264,12 +5298,14 @@ function setLevel(i) {
   $('t-duck').textContent = TOUCH ? LV.howDuck + '. Или держи кнопку внизу слева' : LV.howDuck;
   $('k-boost').textContent = LV.boostChip; $('t-boost').textContent = LV.howBoost;
   lvlBtns.forEach((b) => b.setAttribute('aria-pressed', String(+b.dataset.level === li)));
+  cpUi();
   fitTitle();                                          // у уровней разные тексты — заново подгоняем заставку
   if (MAR) { if (!SNG.bufs[0] && !SNG.failed[0]) marLoad(0); loadSprites(2); }
   else if (!A.bufs[LV.id] && !A.failed[LV.id]) loadMusic(LV);
   loadSprites(LV.num);
 }
 function refreshBest() {
+  cpUi();
   LEVELS.forEach((lv, k) => {
     const b = store.get(lv.bestKey, 0), el = $('lvl-best-' + k);
     if (!el) return;
@@ -5291,7 +5327,7 @@ function bestSave(lv, v) {
 }
 async function vkLoadBest() {
   let r = null;
-  try { r = await VK.b.send('VKWebAppStorageGet', { keys: LEVELS.map(vkBestKey) }); } catch (e) { return; }   // нет хранилища — живём на устройстве
+  try { r = await VK.b.send('VKWebAppStorageGet', { keys: [...LEVELS.map(vkBestKey), CP_VK] }); } catch (e) { return; }   // нет хранилища — живём на устройстве
   const got = {};
   for (const it of (r && r.keys) || []) { try { got[it.key] = it.value ? JSON.parse(it.value) : null; } catch (e) { got[it.key] = null; } }
   let changed = false;
@@ -5301,10 +5337,14 @@ async function vkLoadBest() {
     if (JSON.stringify(m) !== JSON.stringify(loc)) { store.set(lv.bestKey, m); changed = true; }
     if (m && JSON.stringify(m) !== JSON.stringify(far)) VK.b.send('VKWebAppStorageSet', { key: vkBestKey(lv), value: JSON.stringify(m) }).catch(() => {});
   }
+  // чекпоинт: берём самый дальний из двух
+  const cl = cpGet(), cf = got[CP_VK];
+  if (cpBetter(cl, cf)) { store.set(CP_KEY, cf); changed = true; }
+  else if (cl && cpBetter(cf, cl)) VK.b.send('VKWebAppStorageSet', { key: CP_VK, value: JSON.stringify(cl) }).catch(() => {});
   if (changed && G.state === 'title') refreshBest();
 }
 function setBusy(b) {
-  for (const id of ['btn-start', 'btn-again', 'btn-next']) {
+  for (const id of ['btn-start', 'btn-again', 'btn-next', 'btn-cp', 'btn-start-cp']) {
     const el = $(id);
     if (b) { if (!el.dataset.label) el.dataset.label = el.textContent; el.textContent = 'Загружаю…'; }
     else if (el.dataset.label) { el.textContent = el.dataset.label; delete el.dataset.label; }
@@ -5312,14 +5352,15 @@ function setBusy(b) {
   }
 }
 let starting = false;
-async function onStart() {
+async function onStart(cp) {
   if (starting) return;
   starting = true;
-  const c = audioInit();
+  cp = MAR && cp && CP_SONGS.includes(cp.i) ? cp : null;
+  const c = audioInit(), si = cp ? cp.i : 0;
   if (c && c.state !== 'running') { try { c.resume(); } catch (e) { /* звук запустится позже */ } }
   const need = [];
   if (MAR) {
-    if (!SNG.bufs[0] && !SNG.failed[0]) need.push(marLoad(0));
+    if (!SNG.bufs[si] && !SNG.failed[si]) need.push(marLoad(si));
     if (!SPL.done || !SPL.done[2]) need.push(loadSprites(2));          // марафону нужны вещи и звери второго уровня
   } else if (!A.bufs[LV.id] && !A.failed[LV.id]) need.push(loadMusic(LV));
   if (!SPL.done || !SPL.done[LV.num]) need.push(loadSprites(LV.num));
@@ -5329,13 +5370,18 @@ async function onStart() {
     setBusy(false);
   }
   starting = false;
-  startRun();
+  startRun(cp);
 }
-function startRun() {
-  hideScreens(); resetRun(); G.state = 'play'; hudBtns.hidden = false;
+function startRun(cp) {
+  hideScreens(); resetRun(cp ? cp.i : -1); G.state = 'play'; hudBtns.hidden = false;
   duckBtn.hidden = !TOUCH; duckBtn.classList.remove('on');
   G.hintT = G.firstRun ? 5 : 2.2; G.firstRun = false;
-  if (MAR) { marStopAll(0); G.songCard0 = G.songCard; if (A.ctx && SNG.bufs[0]) SNG.cur = marPlay(0, A.ctx.currentTime + 0.06, 0); finTestJump(); }
+  if (MAR) {
+    marStopAll(0); if (cp) cpApply(cp);
+    G.songCard0 = G.songCard;
+    if (A.ctx && SNG.bufs[SNG.i]) SNG.cur = marPlay(SNG.i, A.ctx.currentTime + 0.06, 0);
+    finTestJump();
+  }
   else if (A.ctx && A.bufs[LV.id]) musicStart();
   last = performance.now();
 }
@@ -5377,6 +5423,8 @@ function showResult(win) {
     if (!win) li('Догнали на песне:', '«' + MARATHON[R.at].t + '»');
     li('Время:', fmtTime(G.time));
     li('Прокатился:', G.rides + ' ' + plural(G.rides, ['раз', 'раза', 'раз']));
+    const cpr = !win ? cpGet() : null;
+    if (cpr) li('Чекпоинт:', 'песня ' + (cpr.i + 1) + ' «' + MARATHON[cpr.i].t + '»');
     const rb = $('res-best');
     rb.textContent = G.newBest ? 'Новый рекорд!' : 'Рекорд: ' + fmtInt(b.d || 0) + ' м · ' + (b.s || 0) + ' ' + plural(b.s || 0, ['песня', 'песни', 'песен']);
     rb.hidden = false;
@@ -5402,17 +5450,24 @@ function showResult(win) {
   const k = levelIndex(), next = win && k < LEVELS.length - 1;
   $('btn-next').hidden = !next;
   if (next) $('btn-next').textContent = 'Дальше: «' + LEVELS[k + 1].title + '»';
-  $('btn-again').className = 'btn ' + (next ? 'btn-ghost' : 'btn-main');
+  // проиграл в марафоне, а чекпоинт есть — главное «С песни N», рядом «С начала»
+  const cpb = MAR && !win ? cpGet() : null;
+  $('btn-cp').hidden = !cpb;
+  if (cpb) $('btn-cp').textContent = 'С песни ' + (cpb.i + 1);
+  $('btn-again').textContent = cpb ? 'С начала' : 'Ещё раз';
+  $('btn-again').className = 'btn ' + (next || cpb ? 'btn-ghost' : 'btn-main');
   show('result'); focusIn(scr.result);
 }
-$('btn-start').addEventListener('click', onStart);
-$('btn-again').addEventListener('click', onStart);
+$('btn-start').addEventListener('click', () => onStart());
+$('btn-again').addEventListener('click', () => onStart());
+$('btn-cp').addEventListener('click', () => onStart(cpGet()));
+$('btn-start-cp').addEventListener('click', () => onStart(cpGet()));
 $('btn-share').addEventListener('click', shareCard);
 $('card-close').addEventListener('click', closeCard);
 $('btn-next').addEventListener('click', () => { setLevel(levelIndex() + 1); onStart(); });
 lvlBtns.forEach((b) => b.addEventListener('click', () => { if (G.state === 'title') setLevel(+b.dataset.level); }));
 $('btn-resume').addEventListener('click', resume);
-$('btn-restart').addEventListener('click', () => { hideScreens(); if (A.ctx) A.ctx.resume().catch(() => {}); startRun(); });
+$('btn-restart').addEventListener('click', () => { if (A.ctx) A.ctx.resume().catch(() => {}); onStart(MAR && G.cpFrom ? cpGet() : null); });   // заново — оттуда же, откуда начинал
 $('btn-menu').addEventListener('click', toMenu);
 $('btn-menu2').addEventListener('click', toMenu);
 $('btn-pause').addEventListener('click', pause);
@@ -5463,7 +5518,7 @@ window.addEventListener('keydown', (e) => {
   else if ((G.state === 'title' || G.state === 'result') && (c === 'Space' || c === 'Enter')) {
     const ae = document.activeElement;
     if (ae && ae.tagName === 'BUTTON') return;
-    e.preventDefault(); onStart();
+    e.preventDefault(); onStart(G.state === 'result' && !$('btn-cp').hidden ? cpGet() : null);
   }
 });
 window.addEventListener('keyup', (e) => { if (e.code === 'ArrowDown' || e.code === 'KeyS') input.keyDuck = false; });
