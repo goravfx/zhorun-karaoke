@@ -72,6 +72,13 @@ h2{font-size:clamp(30px,8.5vw,42px)}
 .stats{margin:0;padding:0;list-style:none;display:grid;gap:6px;font-size:15px;color:var(--cream-dim)}
 .stats b{color:var(--cream);font-variant-numeric:tabular-nums;font-weight:700}
 .best{margin:0;font-size:14px;color:var(--gold)}
+/* марафон в точках: пройденные песни — золотые, ромбы — чекпоинты, красная — где догнали */
+.mar-map{display:flex;justify-content:center;align-items:center;gap:5px;margin:-2px 0 0}
+.mar-map i{display:block;width:9px;height:9px;border-radius:50%;border:1.5px solid rgba(243,194,79,.5)}
+.mar-map i.cp{border-radius:2px;transform:rotate(45deg) scale(.92)}
+.mar-map i.on{background:var(--gold);border-color:var(--gold)}
+.mar-map i.at{background:#ff7a66;border-color:#ffb3a0}
+@media (max-height:430px){.mar-map{display:none!important}}
 .card-pic img{display:block;width:auto;max-width:100%;height:auto;max-height:min(62vh,560px);margin:0 auto;border-radius:14px;box-shadow:0 8px 24px rgba(0,0,0,.4)}
 #scr-card.tall .card-pic img{max-height:min(70vh,1000px)}   /* сторис крупно — чтобы можно было снять скриншотом */
 a.btn{text-decoration:none;display:inline-block}
@@ -215,6 +222,7 @@ a.btn{text-decoration:none;display:inline-block}
       <h2 id="t-pause">Пауза</h2>
       <button class="btn btn-main" id="btn-resume" type="button">Продолжить</button>
       <div class="row">
+        <button class="btn btn-ghost" id="btn-restart-cp" type="button" hidden>С песни 6</button>
         <button class="btn btn-ghost" id="btn-restart" type="button">Заново</button>
         <button class="btn btn-ghost" id="btn-menu" type="button">Меню</button>
       </div>
@@ -227,6 +235,7 @@ a.btn{text-decoration:none;display:inline-block}
       <h2 id="res-title">Догнал!</h2>
       <p class="big" id="res-big">0:00</p>
       <p class="big-label" id="res-label">время забега</p>
+      <div class="mar-map" id="res-map" hidden></div>
       <ul class="stats" id="res-stats"></ul>
       <p class="best" id="res-best" hidden></p>
       <button class="btn btn-main" id="btn-next" type="button" hidden>Дальше</button>
@@ -377,6 +386,9 @@ let RACE = LV.race;                // метров до финиша (болот
 let SPEED0 = LV.speed0, SPEED_ADD = LV.speedAdd, BEST_KEY = LV.bestKey;
 const G_ACC = 2270, V0 = 865;      // прыжок: высота ~165, в воздухе 0,76 с
 const HIT_T = 0.6, T_DECAY = 0.08;
+// марафон: индюки отстают одинаково быстро весь забег (раньше к последним песням — на треть медленнее),
+// а после удара Жорун неуязвим чуть дольше — следующее препятствие не добивает сразу
+const MAR_DECAY = 0.085, MAR_INVULN = 1.35;
 const RIDE_TIME = 5, RIDE_MUL = 1.6;
 const SURF_Y = -2, BED = 62;        // поверхность болота чуть выше дороги, дно на 62 ниже — вода по пояс
 const RIVER_Y = 130, SWIM = 84, SWIM_M = 112;   // река на 130 ниже рельсов; в воде по грудь
@@ -386,6 +398,9 @@ const HZ = -150;                   // линия горизонта над до�
 const INK = '#2a150d';
 const F_UI = 'Onest, "Segoe UI", system-ui, sans-serif';
 const F_DISP = 'Prata, Georgia, "Times New Roman", serif';
+// то, что летит навстречу (гуси, портрет), в марафоне к последним песням летит медленнее:
+// иначе на большой скорости оно на экране меньше всех, а пригнуться надо успеть
+const obVx = (D) => (D.vx || 0) * (MAR && D.high ? lerp(1, 0.45, marK()) : 1);
 const OB = {
   can:    { w: 40,  y0: 0,  y1: 62 },
   can2:   { w: 88,  y0: 0,  y1: 62 },
@@ -591,6 +606,7 @@ const SFX = {
   thud() { noiseHit(0.09, 0.2, 380); tone(140, 70, 0.1, 'sine', 0.18); },
   honk() { tone(392, 392, 0.13, 'square', 0.06); tone(311, 311, 0.2, 'square', 0.06, 0.16); },
   bark() { tone(560, 300, 0.08, 'sawtooth', 0.08); noiseHit(0.07, 0.12, 1300); tone(600, 320, 0.08, 'sawtooth', 0.07, 0.16); },
+  goose() { tone(640, 470, 0.09, 'sawtooth', 0.04); tone(600, 430, 0.11, 'sawtooth', 0.045, 0.13); },
   cluck() { tone(950, 620, 0.06, 'square', 0.045); tone(1050, 700, 0.05, 'square', 0.04, 0.09); tone(880, 560, 0.07, 'square', 0.04, 0.17); },
   crash() { noiseHit(0.7, 0.45, 650); noiseHit(0.35, 0.25, 2400, 0.05); tone(110, 38, 0.6, 'sine', 0.4); },
   song() { tone(784, 790, 0.16, 'triangle', 0.11); tone(1047, 1052, 0.3, 'triangle', 0.11, 0.12); },
@@ -710,8 +726,9 @@ function marNextSong() {
   skyGo(s.sky);
   SFX.song();
 }
-// скорость: от песни к песне быстрее, внутри песни — чуть-чуть
-function marSpeed() { const s = marSong(); return 380 + 16 * SNG.i + 22 * clamp(SNG.S / s.end, 0, 1); }
+// скорость: от песни к песне быстрее, внутри песни — чуть-чуть. После 12-й песни прибавка вдвое меньше:
+// на вертикальном телефоне дорога короткая, и на прежней скорости препятствие было видно всего полсекунды
+function marSpeed() { const s = marSong(), i = SNG.i; return 380 + 16 * Math.min(i, 11) + 9 * Math.max(0, i - 11) + 22 * clamp(SNG.S / s.end, 0, 1); }
 function marEnergy(t) { const en = marSong().en, k = clamp(Math.floor(t), 0, en.length - 1); return (en.charCodeAt(k) - 48) / 9; }
 // промежуток до следующего препятствия: короче к концу марафона и в громких местах песни
 function marGap(tA, type) {
@@ -1688,7 +1705,7 @@ function layout() {
   W = Math.max(1, r.width); H = Math.max(1, r.height); cvRect = r;
   // чёткость: на плотных экранах телефонов рисуем почти в родном разрешении (до 3×, не больше ~3,2 Мп);
   // если телефон не тянет — perfWatch откатывает к прежним 2×
-  DPR = Math.min(window.devicePixelRatio || 1, Math.max(2, Math.min(DPR_MAX, Math.sqrt(3.2e6 / (W * H)))));
+  DPR = Math.min(window.devicePixelRatio || 1, Math.max(Math.min(2, DPR_MAX), Math.min(DPR_MAX, Math.sqrt(3.2e6 / (W * H)))));
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   PORTRAIT = H > W * 1.05;
   GY = H * (PORTRAIT ? 0.62 : 0.8);
@@ -3020,8 +3037,8 @@ const G = { state: 'title', time: 0, anim: 0, dist: 0, speed: 230, T: 0, obs: []
   nextArr: 3.3, blockFrom: -1, blockTo: -1, hits: 0, rides: 0, final: false, seqT: 0, shake: 0, flash: 0, hint: null,
   lastType: '', resultShown: false, startBanner: 0, hintT: 0, dangerHinted: false, ostrichHinted: false, finalHinted: false,
   firstRun: true, won: false, winTime: 0, endRem: 0, lag: 0.8, x0: 0, swampX: 1e12, fin: null, newBest: false, passLog: null,
-  camY: 0, nextType: '', boostHinted: {} };
-const pl = { x: 0, y: 0, vy: 0, onGround: true, ph: 0, stumble: 0, invuln: 0, jumpBuf: 0, slideT: 0, ducking: false, ride: 0, fallT: 0 };
+  camY: 0, nextType: '', boostHinted: {}, resume: 0 };
+const pl = { x: 0, y: 0, vy: 0, onGround: true, ph: 0, stumble: 0, invuln: 0, jumpBuf: 0, slideT: 0, ducking: false, ride: 0, fallT: 0, jumpAt: -1e9 };
 const M = { mode: 'run', wx: 0, y: 0, vy: 0, ph: 0, duckT: 0, duck: 0, fire: 1, turn: false, leapT: 0, lx0: 0, lx1: 0, y0: 0, steamT: 0,
   carry: null, throwT: 0, sc: 1, vx: 0, splashed: false };
 // уровень 2: поезд на дальнем пути; car.x — задний край площадки, trac.x — сцепка трактора
@@ -3099,11 +3116,11 @@ function pickType() {
 }
 function spawnObstacle(type, tA, c) {
   const D = OB[type];
-  const o = { type, w: D.w, y0: D.y0, y1: D.y1, vx: D.vx || 0, high: !!D.high, ph: Math.random() * 6, tArr: tA, v: Math.random(),
+  const o = { type, w: D.w, y0: D.y0, y1: D.y1, vx: obVx(D), high: !!D.high, ph: Math.random() * 6, tArr: tA, v: Math.random(),
     done: false, passed: false, knock: null, ky: 0, rot: 0, ey: 0, esc: 1 };
   o.x = pl.x + Math.max(0, G.speed - o.vx) * (tA - c);
   G.obs.push(o);
-  if (type === 'dog') SFX.bark(); else if (type === 'chicken') SFX.cluck();
+  if (type === 'dog') SFX.bark(); else if (type === 'chicken') SFX.cluck(); else if (type === 'geese') SFX.goose();
   return o;
 }
 // бросок: замах над головой, полёт с поезда на ближний путь, дальше вещь лежит (или летит) к Жоруну ровно в долю
@@ -3112,18 +3129,18 @@ function landSX() { return MAR ? Math.max(PX + 200, mScreenX() - 100) : Math.max
 function canThrow() { return !M.carry && (TRAIN ? M.mode === 'ride' && TRN.mode === 'rail' : MAR && M.mode === 'run' && !G.final); }
 function leadFor(type) {
   const D = OB[type];
-  if (D.thrown) return (landSX() - PX) / Math.max(200, G.speed - (D.vx || 0)) + T_FLY + WIND;
+  if (D.thrown) return (landSX() - PX) / Math.max(200, G.speed - obVx(D)) + T_FLY + WIND;
   return (VW - PX + 160) / Math.max(200, G.speed);
 }
 function queueThrow(type, tA) {
   const D = OB[type];
-  const tR = tA - ((landSX() - PX) / Math.max(200, G.speed - (D.vx || 0)) + T_FLY);
+  const tR = tA - ((landSX() - PX) / Math.max(200, G.speed - obVx(D)) + T_FLY);
   M.carry = { type, tA, tR, tW: tR - WIND, v: Math.random() };
 }
 function releaseThrow(cr, c) {
   const D = OB[cr.type];
   const dtA = Math.max(T_FLY + 0.05, cr.tA - c);
-  const o = { type: cr.type, w: D.w, y0: D.y0, y1: D.y1, vx: D.vx || 0, high: !!D.high, ph: Math.random() * 6, tArr: cr.tA, v: cr.v != null ? cr.v : Math.random(),
+  const o = { type: cr.type, w: D.w, y0: D.y0, y1: D.y1, vx: obVx(D), high: !!D.high, ph: Math.random() * 6, tArr: cr.tA, v: cr.v != null ? cr.v : Math.random(),
     done: false, passed: false, knock: null, ky: 0, rot: 0, ey: 0, esc: 0.8 };
   const x1 = pl.x + G.speed * dtA - o.vx * (dtA - T_FLY);
   const hx = M.wx + (M.handW ? M.handW[0] : 42 * M.sc), hh = M.y + (M.handW ? M.handW[1] : 132 * M.sc);     // там, где вещь была в руке при замахе
@@ -3169,6 +3186,16 @@ function collide(o) {
   if (pl.invuln > 0) return;
   hitPlayer(o);
 }
+// лёгкая отдача телефона на удар, проигрыш и посадку на ускоритель — где телефон это умеет (в приложении ВК — через мост)
+function buzz(kind) {
+  if (G.sim || BOT.on) return;
+  try {
+    if (VK.on && VK.mobile) {
+      const m = kind === 'lose' ? 'VKWebAppTapticNotificationOccurred' : 'VKWebAppTapticImpactOccurred';
+      vkCan(m).then((ok) => { if (ok) VK.b.send(m, kind === 'lose' ? { type: 'error' } : { style: kind === 'hit' ? 'heavy' : 'light' }).catch(() => {}); });
+    } else if (navigator.vibrate) navigator.vibrate(kind === 'lose' ? [70, 50, 140] : kind === 'hit' ? 45 : 18);
+  } catch (e) { /* без отдачи тоже играется */ }
+}
 function knock(o, byRide) {
   o.done = true; o.vx = 0;
   o.knock = { vx: byRide ? rnd(380, 560) : rnd(150, 240), vy: byRide ? rnd(420, 640) : rnd(240, 360), vr: rnd(-8, 8) };
@@ -3179,9 +3206,9 @@ function knock(o, byRide) {
 }
 function hitPlayer(o) {
   knock(o, false);
-  pl.stumble = 0.45; pl.invuln = 1.2; pl.slideT = 0; G.hits++;
+  pl.stumble = 0.45; pl.invuln = MAR ? MAR_INVULN : 1.2; pl.slideT = 0; G.hits++;
   G.T += HIT_T; G.lag = Math.min(0.95, G.lag + 0.12);
-  G.shake = 14; G.flash = 0.6; SFX.hit();
+  G.shake = 14; G.flash = 0.6; SFX.hit(); buzz('hit');
   dust(pl.x + 10, 0, 8, 60, true);
   if (!pl.onGround) pl.vy = Math.min(pl.vy, 0);
   if (G.T >= 1) { G.T = 1; startLose(); return; }
@@ -3235,7 +3262,7 @@ function mount() {
   const O = G.ostrich; O.state = 'ridden';
   pl.ride = RIDE_TIME; pl.onGround = false; pl.vy = 0; pl.y = 0; pl.ducking = false; pl.slideT = 0;
   G.rides++; G.T = Math.max(0, G.T - 0.2);
-  SFX.mount(); if (O.kind === 'tub' || O.kind === 'volga') SFX.honk();
+  SFX.mount(); buzz('mount'); if (O.kind === 'tub' || O.kind === 'volga') SFX.honk();
   if (O.kind === 'buff') { O.look = 1.4; SFX.whistle(); }
   dust(pl.x, 0, 10, 120, true); G.flash = 0.3;
 }
@@ -3497,7 +3524,7 @@ function updatePlayer(dt) {
     return;
   }
   if (pl.jumpBuf > 0 && pl.onGround && pl.stumble <= 0) {
-    pl.vy = V0; pl.onGround = false; pl.jumpBuf = 0; pl.ducking = false; pl.slideT = 0;
+    pl.vy = V0; pl.onGround = false; pl.jumpBuf = 0; pl.ducking = false; pl.slideT = 0; pl.jumpAt = performance.now();
     SFX.jump(); dust(pl.x - 6, 0, 5, 0, false);
   }
   if (!pl.onGround) {
@@ -3535,7 +3562,7 @@ function updatePlay(dt) {
   G.lag = clamp(G.lag - (pl.ride > 0 ? 0.07 : 0.0035) * dt, 0.3, 0.95);
   if (rem < 85 && !G.finalHinted) { G.finalHinted = true; G.hint = { text: LV.goalNear, t: 1.8 }; }
   if (rem < 55) G.final = true;
-  G.T = Math.max(0, G.T - (pl.ride > 0 ? 0.35 : MAR ? lerp(0.085, 0.058, marK()) : T_DECAY) * dt);
+  G.T = Math.max(0, G.T - (pl.ride > 0 ? 0.35 : MAR ? MAR_DECAY : T_DECAY) * dt);
   if (!G.final) schedule();
   ostrichLogic(dt);
   updateObstacles(dt, true);
@@ -3588,7 +3615,7 @@ function startWin() {
 function startLose() {
   G.state = 'lose-seq'; G.seqT = 0; G.won = false; G.endRem = remaining(); pl.fallT = 0; pl.slideT = 0; pl.ducking = false;
   input.btnDuck = false; input.swipeHold = false; duckBtn.classList.remove('on'); duckBtn.hidden = true;
-  SFX.lose(); musicStop(1.4); G.shake = 16;
+  SFX.lose(); musicStop(1.4); G.shake = 16; buzz('lose');
   if (MAR) marRecord(false);
   feathers(pl.x - 40, 60, 14, '#7b4a2c');
 }
@@ -3975,6 +4002,13 @@ function drawHUD() {
   if (st === 'lose-seq' && G.seqT > 0.3) {
     ctx.globalAlpha = clamp((G.seqT - 0.3) / 0.3, 0, 1);
     hudText('Индюки догнали', W / 2, GY - 250 * S, '400 ' + Math.round(Math.min(56, W * 0.1)) + 'px ' + F_DISP, '#ffb3a0', 'center', 8);
+    ctx.globalAlpha = 1;
+  }
+  if (st === 'paused' && G.resume > 0) {                // отсчёт после паузы
+    const q = G.resume / 0.5, n = Math.max(1, Math.ceil(q)), f = q - Math.floor(q) || 1;
+    ctx.globalAlpha = clamp(f * 4, 0, 1);
+    const cz = Math.min(130, W * 0.3, H * 0.2);       // на лежащем телефоне цифра меньше и не залезает на название песни
+    hudText(String(n), W / 2, Math.max(GY - 235 * S, 64 + cz * 0.62), '400 ' + Math.round(cz * (1 + (1 - f) * 0.12)) + 'px ' + F_DISP, '#ffd86b', 'center', 9);
     ctx.globalAlpha = 1;
   }
   if (st === 'play' && G.hintT > 0) {
@@ -5344,7 +5378,7 @@ async function vkLoadBest() {
   if (changed && G.state === 'title') refreshBest();
 }
 function setBusy(b) {
-  for (const id of ['btn-start', 'btn-again', 'btn-next', 'btn-cp', 'btn-start-cp']) {
+  for (const id of ['btn-start', 'btn-again', 'btn-next', 'btn-cp', 'btn-start-cp', 'btn-restart', 'btn-restart-cp']) {
     const el = $(id);
     if (b) { if (!el.dataset.label) el.dataset.label = el.textContent; el.textContent = 'Загружаю…'; }
     else if (el.dataset.label) { el.textContent = el.dataset.label; delete el.dataset.label; }
@@ -5373,7 +5407,7 @@ async function onStart(cp) {
   startRun(cp);
 }
 function startRun(cp) {
-  hideScreens(); resetRun(cp ? cp.i : -1); G.state = 'play'; hudBtns.hidden = false;
+  hideScreens(); resetRun(cp ? cp.i : -1); G.state = 'play'; G.resume = 0; hudBtns.hidden = false;
   duckBtn.hidden = !TOUCH; duckBtn.classList.remove('on');
   G.hintT = G.firstRun ? 5 : 2.2; G.firstRun = false;
   if (MAR) {
@@ -5386,20 +5420,30 @@ function startRun(cp) {
   last = performance.now();
 }
 function pause() {
+  if (G.state === 'paused' && G.resume > 0) { G.resume = 0; input.btnDuck = false; duckBtn.classList.remove('on'); duckBtn.hidden = true; show('pause'); focusIn(scr.pause); return; }   // пауза во время отсчёта
   if (G.state !== 'play') return;
+  const cpp = MAR ? cpGet() : null;                    // есть чекпоинт — в паузе тоже можно начать с него
+  $('btn-restart-cp').hidden = !cpp; if (cpp) $('btn-restart-cp').textContent = 'С песни ' + (cpp.i + 1);
+  $('btn-restart').textContent = cpp ? 'С начала' : 'Заново';
+  G.resume = 0;
   G.state = 'paused'; input.keyDuck = false; input.btnDuck = false; input.swipeHold = false; ptrs.clear();
   duckBtn.classList.remove('on'); duckBtn.hidden = true;
   if (A.ctx && A.ctx.state === 'running') A.ctx.suspend().catch(() => {});
   show('pause'); focusIn(scr.pause);
 }
+// «Продолжить»: сначала отсчёт «3, 2, 1» на замершей картинке — успеть положить пальцы и увидеть, что впереди
 function resume() {
-  if (G.state !== 'paused') return;
-  hideScreens(); G.state = 'play'; duckBtn.hidden = !TOUCH;
+  if (G.state !== 'paused' || G.resume > 0) return;
+  hideScreens(); G.resume = 1.5; duckBtn.hidden = !TOUCH;      // кнопку «пригнуться» можно зажать заранее
+}
+function resumeNow() {
+  G.resume = 0; if (G.state !== 'paused') return;
+  G.state = 'play'; duckBtn.hidden = !TOUCH;
   if (A.ctx) A.ctx.resume().catch(() => {});
   last = performance.now();
 }
 function toMenu() {
-  musicStop(0.3); finReset(); G.state = 'title'; hudBtns.hidden = true; duckBtn.hidden = true;
+  musicStop(0.3); finReset(); G.state = 'title'; G.resume = 0; hudBtns.hidden = true; duckBtn.hidden = true;
   if (A.ctx && A.ctx.state === 'suspended') A.ctx.resume().catch(() => {});
   G.obs = []; G.ostrich = null; G.T = 0; G.lag = 0.8; G.swampX = 1e12; G.camY = 0; pl.ride = 0; pl.fallT = 0; pl.y = 0; pl.onGround = true;
   resetManda(); resetTrain();
@@ -5413,8 +5457,12 @@ function showResult(win) {
   const rides = TRAIN ? G.rides + ' ' + plural(G.rides, ['раз', 'раза', 'раз']) : String(G.rides);
   $('btn-share').hidden = !MAR;
   if (VK.on) $('btn-share').textContent = 'Поделиться';
+  const map = $('res-map'); map.hidden = !MAR; map.textContent = '';
   if (MAR) {
     const R = G.mar || { d: Math.round(G.dist), s: SNG.passed, at: SNG.i, win, best: {} }, b = R.best || {};
+    // весь марафон в точках: золотые — пройденные песни, ромбы — чекпоинты, красная — где догнали
+    for (let k = 0; k < MARATHON.length; k++) { const d = document.createElement('i'); d.className = (CP_SONGS.includes(k) ? 'cp ' : '') + (win || k < R.s ? 'on' : k === R.at ? 'at' : ''); map.append(d); }
+    map.setAttribute('role', 'img'); map.setAttribute('aria-label', 'Пройдено песен: ' + (win ? MARATHON.length : R.s) + ' из ' + MARATHON.length + '. Чекпоинты — перед песнями 6, 11 и 16');
     $('res-kicker').textContent = win ? 'Марафон пройден' : 'Марафон окончен';
     $('res-title').textContent = win ? 'Догнал!' : 'Индюки догнали';
     $('res-big').textContent = fmtInt(R.d) + ' м';
@@ -5467,7 +5515,8 @@ $('card-close').addEventListener('click', closeCard);
 $('btn-next').addEventListener('click', () => { setLevel(levelIndex() + 1); onStart(); });
 lvlBtns.forEach((b) => b.addEventListener('click', () => { if (G.state === 'title') setLevel(+b.dataset.level); }));
 $('btn-resume').addEventListener('click', resume);
-$('btn-restart').addEventListener('click', () => { if (A.ctx) A.ctx.resume().catch(() => {}); onStart(MAR && G.cpFrom ? cpGet() : null); });   // заново — оттуда же, откуда начинал
+$('btn-restart').addEventListener('click', () => { if (A.ctx) A.ctx.resume().catch(() => {}); onStart(); });
+$('btn-restart-cp').addEventListener('click', () => { if (A.ctx) A.ctx.resume().catch(() => {}); onStart(cpGet()); });
 $('btn-menu').addEventListener('click', toMenu);
 $('btn-menu2').addEventListener('click', toMenu);
 $('btn-pause').addEventListener('click', pause);
@@ -5477,7 +5526,15 @@ if (!TOUCH) { $('k-jump').textContent = 'Пробел'; $('k-duck').textContent 
 /* ---------- управление ---------- */
 const ptrs = new Map();
 function pressJump() { if (G.state !== 'play') return; if (pl.ride > 0) return; pl.jumpBuf = 0.13; pl.slideT = 0; }
-function swipeDown() { if (G.state !== 'play' || pl.ride > 0) return; pl.slideT = 0.6; pl.jumpBuf = 0; if (!pl.onGround) pl.vy = Math.min(pl.vy, -1150); }
+// свайп вниз начинается с касания, а касание — это прыжок. Если Жорун только что подпрыгнул от этого же пальца,
+// прыжка «не было»: он сразу пригибается (раньше сперва падал обратно — и гуси успевали в него врезаться)
+function swipeDown(p) {
+  if (G.state !== 'play' || pl.ride > 0) return;
+  pl.slideT = 0.6; pl.jumpBuf = 0;
+  if (pl.onGround) return;
+  if (p && pl.jumpAt >= p.t0 - 5 && performance.now() - pl.jumpAt < 260) { pl.y = 0; pl.vy = 0; pl.onGround = true; }
+  else pl.vy = Math.min(pl.vy, -1150);
+}
 function syncSwipe() { let h = false; for (const p of ptrs.values()) if (p.swiped) h = true; input.swipeHold = h; }
 // тап в любом месте — прыжок, свайп вниз — пригнуться (пока палец на экране)
 cv.addEventListener('pointerdown', (e) => {
@@ -5490,7 +5547,7 @@ cv.addEventListener('pointerdown', (e) => {
 cv.addEventListener('pointermove', (e) => {
   const p = ptrs.get(e.pointerId);
   if (!p || p.swiped) return;
-  if (e.clientY - p.y0 > 30 && performance.now() - p.t0 < 400) { p.swiped = true; swipeDown(); syncSwipe(); }
+  if (e.clientY - p.y0 > 30 && performance.now() - p.t0 < 400) { p.swiped = true; swipeDown(p); syncSwipe(); }
 });
 function endPtr(e) { if (ptrs.delete(e.pointerId)) syncSwipe(); }
 cv.addEventListener('pointerup', endPtr);
@@ -5498,7 +5555,7 @@ cv.addEventListener('pointercancel', endPtr);
 cv.addEventListener('lostpointercapture', endPtr);
 cv.addEventListener('contextmenu', (e) => e.preventDefault());
 // кнопка «пригнуться» — держишь, пока нужно
-function duckOn(e) { e.preventDefault(); if (G.state !== 'play') return; try { duckBtn.setPointerCapture(e.pointerId); } catch (err) { /* ок */ } input.btnDuck = true; duckBtn.classList.add('on'); if (!pl.onGround) pl.vy = Math.min(pl.vy, -1150); pl.jumpBuf = 0; }
+function duckOn(e) { e.preventDefault(); if (G.state !== 'play' && !(G.state === 'paused' && G.resume > 0)) return; try { duckBtn.setPointerCapture(e.pointerId); } catch (err) { /* ок */ } input.btnDuck = true; duckBtn.classList.add('on'); if (!pl.onGround) pl.vy = Math.min(pl.vy, -1150); pl.jumpBuf = 0; }
 function duckOff() { input.btnDuck = false; duckBtn.classList.remove('on'); }
 duckBtn.addEventListener('pointerdown', duckOn, { passive: false });
 duckBtn.addEventListener('pointerup', duckOff);
@@ -5513,7 +5570,8 @@ window.addEventListener('keydown', (e) => {
     if (c === 'Space' || c === 'ArrowUp' || c === 'KeyW') { e.preventDefault(); if (!e.repeat) pressJump(); }
     else if (c === 'ArrowDown' || c === 'KeyS') { e.preventDefault(); input.keyDuck = true; }
     else if (c === 'Escape' || c === 'KeyP') pause();
-  } else if (G.state === 'paused' && (c === 'Escape' || c === 'KeyP')) { e.preventDefault(); resume(); }
+  } else if (G.state === 'paused' && (c === 'Escape' || c === 'KeyP')) { e.preventDefault(); if (G.resume > 0) pause(); else resume(); }
+  else if (G.state === 'paused' && G.resume > 0 && (c === 'ArrowDown' || c === 'KeyS')) { e.preventDefault(); input.keyDuck = true; }   // во время отсчёта можно заранее пригнуться
   else if (G.state === 'title' && /^Digit[1-9]$/.test(c) && +c.slice(5) <= LEVELS.length) setLevel(+c.slice(5) - 1);
   else if ((G.state === 'title' || G.state === 'result') && (c === 'Space' || c === 'Enter')) {
     const ae = document.activeElement;
@@ -5556,16 +5614,18 @@ function vkStart() {
 
 /* ================= цикл ================= */
 let last = performance.now();
-// следим за кадрами только в забеге: две подряд двухсекундные пачки медленнее 50 к/с — снижаем плотность до 2×
+// следим за кадрами только в забеге: две подряд двухсекундные пачки медленнее 50 к/с — снижаем плотность до 2×;
+// если и так медленнее 26 к/с — до 1,5× (слабый телефон: плавность важнее чёткости; порог ниже 30 к/с, потому что
+// в режиме экономии батареи телефон сам держит ровно 30 — это не тормоза)
 const PERF = { n: 0, sum: 0, slow: 0 };
 function perfWatch(dt) {
   if (G.state !== 'play') { PERF.n = 0; PERF.sum = 0; return; }
-  if (DPR <= 2 || dt > 0.25 || document.hidden) return;
+  if (DPR <= 1.5 || dt > 0.25 || document.hidden) return;
   PERF.sum += dt;
   if (++PERF.n < 120) return;
   const avg = PERF.sum / PERF.n; PERF.n = 0; PERF.sum = 0;
-  if (avg <= 1 / 50) { PERF.slow = 0; return; }
-  if (++PERF.slow >= 2) { DPR_MAX = 2; PERF.slow = 0; layout(); }
+  if (avg <= (DPR > 2 ? 1 / 50 : 1 / 26)) { PERF.slow = 0; return; }
+  if (++PERF.slow >= 2) { DPR_MAX = DPR > 2 ? 2 : 1.5; PERF.slow = 0; layout(); }
 }
 function frame(now) {
   let dt = (now - last) / 1000; last = now;
@@ -5573,6 +5633,7 @@ function frame(now) {
   perfWatch(dt);
   if (dt > 0.05) dt = 0.05;
   if (G.state !== 'paused') update(dt);
+  else if (G.resume > 0) { G.resume -= dt; if (G.resume <= 0) resumeNow(); }
   render();
   requestAnimationFrame(frame);
 }
